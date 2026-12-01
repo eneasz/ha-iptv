@@ -271,7 +271,7 @@ class MainActivity : Activity() {
         if (dataReady) runCommand(j) else pendingCmd = j
     }
 
-    override fun onStop() { super.onStop(); player?.pause() }
+    override fun onStop() { super.onStop(); player?.pause(); resetRefreshRate() }
     override fun onStart() { super.onStart(); player?.play() }
     override fun onDestroy() { try { nsdListener?.let { nsd?.unregisterService(it) } } catch (e: Exception) { }; apiServer?.stop(); scope.cancel(); player?.release(); player = null; super.onDestroy() }
 
@@ -689,6 +689,7 @@ class MainActivity : Activity() {
                 override fun onIsPlayingChanged(isPlaying: Boolean) { changed() }
                 override fun onPlaybackStateChanged(state: Int) {
                     changed()
+                    if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) resetRefreshRate()
                     if (state == Player.STATE_ENDED && vodPlaying != null) { vodFinished(); return }
                     if (state == Player.STATE_READY) {
                         status.visibility = View.GONE
@@ -772,6 +773,52 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------------- display refresh-rate matching
+    private var refreshMatched = 0f
+    /**
+     * The stick stays in one display mode (e.g. 4K 59.94 Hz) whatever it plays, so 23.976 fps film shows 3:2 pulldown
+     * judder and 50 fps feeds drop a frame every 6. Ask for a mode of the same size whose refresh rate is a whole
+     * multiple of the content rate (24 -> 23.976, 25/50 -> 50, 30 -> 29.97/59.94). No-op if the current mode already fits.
+     */
+    private fun matchRefreshRate(fps: Float) {
+        if (fps < 10f || Math.abs(fps - refreshMatched) < 0.3f) return
+        refreshMatched = fps
+        @Suppress("DEPRECATION") val d = windowManager.defaultDisplay
+        val cur = d.mode
+        fun fit(m: android.view.Display.Mode): Float {
+            val k = Math.round(m.refreshRate / fps).coerceAtLeast(1)
+            return Math.abs(m.refreshRate - k * fps) / m.refreshRate
+        }
+        if (fit(cur) < 0.003f) { setPreferredMode(0); return }
+        val best = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight && fit(it) < 0.003f }
+            .minByOrNull { it.refreshRate } ?: return
+        setPreferredMode(best.modeId)
+    }
+    private fun setPreferredMode(id: Int) {
+        val a = window.attributes
+        if (a.preferredDisplayModeId != id) { android.util.Log.i("HaIptvRefresh", "preferred display mode -> $id"); a.preferredDisplayModeId = id; window.attributes = a }
+    }
+    /** MKV/MP4 episodes often declare no frame rate: count rendered frames, snap to a standard rate, then match the display. */
+    private fun startVodFpsMatch() {
+        measureJob?.cancel()
+        measureJob = scope.launch {
+            repeat(6) {
+                val p = player ?: return@launch
+                kotlinx.coroutines.delay(4000)
+                val dc = p.videoDecoderCounters ?: return@repeat
+                if (!p.isPlaying) return@repeat
+                dc.ensureUpdated(); val n1 = dc.renderedOutputBufferCount; val t1 = System.nanoTime()
+                kotlinx.coroutines.delay(6000)
+                dc.ensureUpdated(); val n2 = dc.renderedOutputBufferCount; val t2 = System.nanoTime()
+                if (!p.isPlaying || vodPlaying == null || n2 <= n1) return@repeat
+                val fps = ((n2 - n1) * 1e9 / (t2 - t1)).toFloat()
+                val std = floatArrayOf(23.976f, 24f, 25f, 29.97f, 30f, 50f, 59.94f, 60f).minByOrNull { Math.abs(it - fps) }!!
+                if (Math.abs(std - fps) <= 0.8f) { matchRefreshRate(std); return@launch }
+            }
+        }
+    }
+    private fun resetRefreshRate() { refreshMatched = 0f; setPreferredMode(0) }
+
     // ---------------------------------------------------------------- stream measurement
     private fun readTech(tr: Tracks) {
         var vf: androidx.media3.common.Format? = null; var af: androidx.media3.common.Format? = null; var maxH = 0
@@ -782,6 +829,7 @@ class MainActivity : Activity() {
         val v = vf ?: return
         if (v.width <= 0 || v.height <= 0) return
         val declared = if (v.frameRate > 0) Math.round(v.frameRate) else 0
+        if (v.frameRate > 0) matchRefreshRate(v.frameRate)
         tech = Tech(v.width, v.height, declared, Quality.vcodec(v.sampleMimeType, v.codecs), Quality.acodec(af?.sampleMimeType), af?.channelCount?.takeIf { it > 0 } ?: 0, maxH)
         val c = playing ?: return
         prefs.setMeasured(c.id, v.width, v.height, declared)
@@ -798,7 +846,6 @@ class MainActivity : Activity() {
     private fun startPictureWatch(c: Channel) {
         sampleJob?.cancel()
         sampleJob = scope.launch {
-            val tv = playerView.videoSurfaceView as? android.view.TextureView ?: return@launch
             var dark = 0; var same = 0; var last = 0L; var stuck = 0; var lastPos = -1L; var good = 0; var buffering = 0
             while (true) {
                 kotlinx.coroutines.delay(2000)
@@ -816,7 +863,7 @@ class MainActivity : Activity() {
                 val pos = p.currentPosition
                 stuck = if (pos == lastPos) stuck + 1 else 0; lastPos = pos
                 if (stuck >= 4) { if (recover(c, "stalled")) return@launch else stuck = 0 }
-                val bmp = try { tv.getBitmap(48, 27) } catch (e: Exception) { null } ?: continue
+                val bmp = grabFrame() ?: continue
                 val px = IntArray(48 * 27); bmp.getPixels(px, 0, 48, 0, 0, 48, 27); bmp.recycle()
                 var maxL = 0; var h = 1125899906842597L
                 for (v in px) { val l = ((v shr 16 and 255) * 3 + (v shr 8 and 255) * 6 + (v and 255)) / 10; if (l > maxL) maxL = l; h = 31 * h + (v and 0xF8F8F8) }
@@ -859,6 +906,7 @@ class MainActivity : Activity() {
             val fps = Math.round((n2 - n1) * 1e9 / (t2 - t1)).toInt()
             val cur = tech ?: return@launch
             val snapped = intArrayOf(24, 25, 30, 50, 60).minByOrNull { Math.abs(it - fps) }?.takeIf { Math.abs(it - fps) <= 3 } ?: fps
+            matchRefreshRate(snapped.toFloat())
             tech = cur.copy(fps = snapped); measuring = false
             prefs.setMeasured(c.id, cur.w, cur.h, snapped); refreshInfo()
         }
@@ -1108,6 +1156,7 @@ class MainActivity : Activity() {
     private fun startVod(m: Movie, startMs: Long) {
         vodPlaying = m; tech = null; playSince = System.currentTimeMillis()
         val p = ensurePlayer()
+        startVodFpsMatch()
         p.setMediaItem(MediaItem.fromUri(playRepo.movieUrl(m)), startMs); p.prepare(); p.playWhenReady = true
         status.visibility = View.VISIBLE; status.text = "…"
         showVodBar(true)
@@ -1808,10 +1857,23 @@ class MainActivity : Activity() {
             }
         }
     }
+    /**
+     * 48x27 copy of the current video frame, or null. The player uses a SurfaceView (a TextureView made this stick drop
+     * ~40 frames/s and jump to the next keyframe every ~2 s), so the copy is taken with PixelCopy.
+     */
+    private suspend fun grabFrame(): android.graphics.Bitmap? {
+        val sv = playerView.videoSurfaceView as? android.view.SurfaceView ?: return null
+        if (android.os.Build.VERSION.SDK_INT < 24 || !sv.holder.surface.isValid || sv.width <= 0) return null
+        val bmp = android.graphics.Bitmap.createBitmap(48, 27, android.graphics.Bitmap.Config.ARGB_8888)
+        val ok = kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+            try { android.view.PixelCopy.request(sv, bmp, { r -> if (cont.isActive) cont.resumeWith(Result.success(r == android.view.PixelCopy.SUCCESS)) }, android.os.Handler(android.os.Looper.getMainLooper())) }
+            catch (e: Exception) { if (cont.isActive) cont.resumeWith(Result.success(false)) }
+        }
+        return if (ok) bmp else { bmp.recycle(); null }
+    }
     /** Brightest pixel (0-255) of a tiny copy of the current video frame, -1 if unavailable. */
-    private fun maxLuma(): Int {
-        val tv = playerView.videoSurfaceView as? android.view.TextureView ?: return -1
-        val bmp = try { tv.getBitmap(48, 27) } catch (e: Exception) { null } ?: return -1
+    private suspend fun maxLuma(): Int {
+        val bmp = grabFrame() ?: return -1
         val px = IntArray(48 * 27); bmp.getPixels(px, 0, 48, 0, 0, 48, 27); bmp.recycle()
         var m = 0; for (v in px) { val l = ((v shr 16 and 255) * 3 + (v shr 8 and 255) * 6 + (v and 255)) / 10; if (l > m) m = l }
         return m

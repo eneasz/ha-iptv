@@ -1,4 +1,7 @@
 # Changelog
+## 0.6.6
+- App 0.9.6: **smooth video on the stick.** The player drew video through a `TextureView`, which on the Fire TV Stick 4K Max made ExoPlayer see every frame as late: it dropped about 40 frames a second and jumped to the next keyframe every ~2 s (a 1080p50 channel rendered at about 9 fps). Video now goes straight to a `SurfaceView`; the black/frozen-picture check uses `PixelCopy` instead.
+- App 0.9.6: **refresh-rate matching.** The app measures the real frame rate (including MKV episodes that declare none) and asks for a display mode that is a whole multiple of it, so 25/50 fps channels run at 50 Hz instead of 59.94 Hz. It goes back to the default mode when playback stops. Fire OS only offers apps modes of 30 Hz and above, so for 23.976 fps films turn on **Settings > Display & Sounds > Display > Match Original Frame Rate** on the stick.
 ## 0.6.5
 - Player: a **now-playing line** under each channel name in the menu (from the stick's programme guide; empty when the app isn't running).
 - Player layout fixes for tablets and small screens: the Regions column no longer truncates names, the focus ring is no longer clipped, and the selected region chip scrolls into view on phones.
