@@ -100,6 +100,9 @@ class MainActivity : Activity() {
     private lateinit var ser: SeriesRepo
     private lateinit var curRepo: VodRepo; private lateinit var curView: MoviesView; private lateinit var playRepo: VodRepo
     private lateinit var vodBar: VodBar
+    private lateinit var skipPill: TextView
+    private var pillKind = 0          // 0 hidden, 1 skip intro, 2 next episode / skip credits
+    private var skipAt = 0L           // uptime of the last intro skip: a manual seek within 10 s refines the learned intro end
     private var vodPlaying: Movie? = null
     private var vodJob: Job? = null
     private var vodBarJob: Job? = null
@@ -381,6 +384,12 @@ class MainActivity : Activity() {
         root.addView(seriesView, FrameLayout.LayoutParams(-1, -1))
         vodBar = VodBar(this).apply { visibility = View.GONE }
         root.addView(vodBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        skipPill = TextView(this).apply {
+            setTextColor(Neon.TEXT); textSize = 22f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(dp(28), dp(14), dp(28), dp(14))
+            background = GradientDrawable().apply { setColor(Color.parseColor("#F00B1330")); cornerRadius = dp(30).toFloat(); setStroke(dp(3), Neon.YELLOW) }
+            visibility = View.GONE; isClickable = true; setOnClickListener { pillAction() }
+        }
+        root.addView(skipPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(48), dp(230)) })
         splash = SplashView(this); splashAt = android.os.SystemClock.uptimeMillis()
         root.addView(splash, FrameLayout.LayoutParams(-1, -1))
     }
@@ -1170,6 +1179,7 @@ class MainActivity : Activity() {
                 if (pl.playbackState == Player.STATE_READY) {
                     if (++n % 5 == 0) { playRepo.saveProgress(mv, pl.currentPosition, pl.duration); publishNp(quiet = true) }
                     if (vodBar.visibility == View.VISIBLE) vodBarUpdate(mv.title, pl.currentPosition, pl.duration, !pl.isPlaying)
+                    updateSkipPill(mv, pl.currentPosition, pl.duration)
                 }
             }
         }
@@ -1186,6 +1196,44 @@ class MainActivity : Activity() {
         }
         status.visibility = View.VISIBLE; status.text = "Can't play ${m.title}\n${error.errorCodeName}\nBACK to return"
     }
+    /**
+     * Skip intro / next episode pill. The provider gives no chapter data, so the points are learned per show from what the viewer
+     * does: the first intro skip jumps 85 s (a manual seek within 10 s refines it) and is then offered at that spot in every episode;
+     * the moment "Next episode" is pressed is remembered as where the credits start. Default: credits assumed to be the last 2 min.
+     */
+    private fun updateSkipPill(m: Movie, pos: Long, dur: Long) {
+        var kind = 0; var label = ""
+        if (m.ep && trackPanel == null && dur > 0) {
+            val sp = ser.skipPts(m.cat); val rem = dur - pos
+            val credits = sp?.credits?.takeIf { it > 0 } ?: 120_000L
+            if (rem in 2_000..credits) { kind = 2; label = if (ser.nextAfter(m) != null) "Next episode" else "Skip credits" }
+            else if (sp != null && sp.introEnd > 0) { if (pos >= (sp.introStart - 30_000).coerceAtLeast(0) && pos < sp.introEnd - 5_000) kind = 1 }
+            else if (pos in 10_000L until 240_000L) kind = 1
+            if (kind == 1) label = "Skip intro"
+        }
+        if (kind != pillKind) {
+            pillKind = kind
+            if (kind == 0) skipPill.visibility = View.GONE else { skipPill.text = "$label   ▶  OK"; skipPill.visibility = View.VISIBLE; skipPill.bringToFront() }
+        }
+    }
+    private fun pillAction() {
+        val m = vodPlaying ?: return; val p = player ?: return
+        when (pillKind) {
+            1 -> {
+                val sp = ser.skipPts(m.cat); val pos = p.currentPosition
+                val target = if (sp != null && sp.introEnd > pos) sp.introEnd else pos + 85_000
+                if (sp == null || sp.introEnd <= 0) ser.setSkipPts(m.cat, SeriesRepo.SkipPts(pos, target, sp?.credits ?: -1))
+                p.seekTo(target.coerceAtMost((p.duration - 5_000).coerceAtLeast(0))); skipAt = android.os.SystemClock.uptimeMillis()
+                vodBar.note = "Skipped intro"; vodBar.removeCallbacks(clearNote); vodBar.postDelayed(clearNote, 1500); showVodBar()
+            }
+            2 -> {
+                val rem = p.duration - p.currentPosition
+                if (rem > 15_000) { val sp = ser.skipPts(m.cat); ser.setSkipPts(m.cat, SeriesRepo.SkipPts(sp?.introStart ?: -1, sp?.introEnd ?: -1, rem.coerceIn(20_000L, 300_000L))) }
+                vodFinished()
+            }
+        }
+        skipPill.visibility = View.GONE; pillKind = 0
+    }
     private fun vodFinished() {
         val m = vodPlaying ?: return
         playRepo.saveProgress(m, 1, 1)         // finished: drops it from "Continue watching"
@@ -1200,7 +1248,7 @@ class MainActivity : Activity() {
         publishNp(stoppedVod = m)
         player?.let { it.stop(); it.clearMediaItems() }
         vodJob?.cancel(); vodBarJob?.cancel(); retryJob?.cancel()
-        vodPlaying = null; vodBar.visibility = View.GONE; status.visibility = View.GONE
+        vodPlaying = null; vodBar.visibility = View.GONE; status.visibility = View.GONE; skipPill.visibility = View.GONE; pillKind = 0
         val view = if (m.ep) seriesView else moviesView
         curView = view; curRepo = if (m.ep) ser else vod
         view.visibility = View.VISIBLE
@@ -1211,7 +1259,7 @@ class MainActivity : Activity() {
     private fun showVodBar(keep: Boolean = false) {
         val m = vodPlaying ?: return; val p = player ?: return
         vodBarUpdate(m.title, p.currentPosition, p.duration, !p.isPlaying)
-        vodBar.visibility = View.VISIBLE; vodBar.bringToFront(); status.bringToFront()
+        vodBar.visibility = View.VISIBLE; vodBar.bringToFront(); status.bringToFront(); if (pillKind != 0) skipPill.bringToFront()
         vodBarJob?.cancel()
         vodBarJob = scope.launch { kotlinx.coroutines.delay(if (keep) 5000 else 4000); if (player?.isPlaying == true) vodBar.visibility = View.GONE else vodBarJob = null }
     }
@@ -1281,7 +1329,9 @@ class MainActivity : Activity() {
         if (trackPanel != null) { if (e.keyCode == KeyEvent.KEYCODE_BACK || e.keyCode == KeyEvent.KEYCODE_MENU) { closeTracks(); return true }; return super.dispatchKeyEvent(e) }
         fun seek(ms: Long) {
             val dur = if (p.duration > 0) p.duration else Long.MAX_VALUE / 4
-            p.seekTo((p.currentPosition + ms).coerceIn(0L, (dur - 2000).coerceAtLeast(0L)))
+            val to = (p.currentPosition + ms).coerceIn(0L, (dur - 2000).coerceAtLeast(0L))
+            p.seekTo(to)
+            vodPlaying?.takeIf { it.ep && android.os.SystemClock.uptimeMillis() - skipAt < 10_000 }?.let { v -> ser.skipPts(v.cat)?.let { ser.setSkipPts(v.cat, it.copy(introEnd = to)) } }
             val a = Math.abs(ms) / 1000; vodBar.note = (if (ms > 0) "+" else "−") + (if (a >= 120) "${a / 60} min" else if (a >= 60) "1 min" else "$a s")
             vodBar.removeCallbacks(clearNote); vodBar.postDelayed(clearNote, 1200); showVodBar()
         }
@@ -1293,7 +1343,8 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_DPAD_DOWN -> seek(-60_000L * accel)
             KeyEvent.KEYCODE_MEDIA_REWIND -> seek(-30_000L * accel)
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seek(30_000L * accel)
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (e.repeatCount == 0) { if (vodBar.visibility != View.VISIBLE) showVodBar() else { if (p.isPlaying) p.pause() else p.play(); showVodBar() } } }
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> { if (e.repeatCount == 0 && vodPlaying?.ep == true) vodFinished() }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (e.repeatCount == 0 && pillKind != 0) pillAction() else if (e.repeatCount == 0) { if (vodBar.visibility != View.VISIBLE) showVodBar() else { if (p.isPlaying) p.pause() else p.play(); showVodBar() } } }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { if (e.repeatCount == 0) { if (p.isPlaying) p.pause() else p.play(); showVodBar() } }
             KeyEvent.KEYCODE_MEDIA_PLAY -> { p.play(); showVodBar() }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> { p.pause(); showVodBar() }

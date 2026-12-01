@@ -38,6 +38,12 @@ class SeriesRepo(ctx: Context, prefs: Prefs) : VodRepo(ctx, prefs, true) {
     }
 
     fun isWatched(epId: String) = epId in watched
+
+    /** Per-show skip points learned from the viewer's own presses (ms, -1 = unknown). */
+    data class SkipPts(val introStart: Long, val introEnd: Long, val credits: Long)
+    fun skipPts(sid: String): SkipPts? = prefs.sync.get("serskip:$sid")?.split(',')
+        ?.takeIf { it.size == 3 }?.let { SkipPts(it[0].toLongOrNull() ?: -1, it[1].toLongOrNull() ?: -1, it[2].toLongOrNull() ?: -1) }
+    fun setSkipPts(sid: String, p: SkipPts) { prefs.sync.put("serskip:$sid", "${p.introStart},${p.introEnd},${p.credits}", quiet = true) }
     private fun persist() { sp.edit().putStringSet("watched", HashSet(watched)).putString("last", JSONObject(last as Map<*, *>).toString()).apply() }
 
     override fun saveProgress(m: Movie, pos: Long, dur: Long) {
@@ -55,6 +61,7 @@ class SeriesRepo(ctx: Context, prefs: Prefs) : VodRepo(ctx, prefs, true) {
     override fun applyRemote(key: String) {
         when {
             key.startsWith("serwatched:") -> { val id = key.removePrefix("serwatched:"); if (prefs.sync.get(key) != null) watched.add(id) else watched.remove(id) }
+            key.startsWith("serskip:") -> return
             key.startsWith("serlast:") -> { val sid = key.removePrefix("serlast:"); prefs.sync.get(key)?.let { last[sid] = "$it|${prefs.sync.time(key) / 1000}" } ?: last.remove(sid) }
             else -> { super.applyRemote(key); return }
         }
