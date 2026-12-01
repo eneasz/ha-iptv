@@ -1,4 +1,6 @@
 # Changelog
+## 0.6.8
+- App 0.9.8: **removed the app's own refresh-rate matching** (added in 0.9.6). Asking the stick for a 50 Hz display mode made some 50 fps channels drop frames again, even with the SurfaceView fix. Use the stick's own **Settings > Display & Sounds > Display > Match Original Frame Rate** for 23.976 fps films instead; the app no longer changes the display mode.
 ## 0.6.7
 - App 0.9.7: **Skip intro, Next episode and Skip credits** when watching a series. A pill appears at the bottom right and OK activates it (while a pill is showing OK does not pause; Play/Pause still does). The remote's Next-track key jumps straight to the next episode. The provider gives no intro or credits markers, so the points are learned per show: the first intro skip jumps 85 s (a manual seek within 10 s refines it) and the intro is then offered at that spot in later episodes; the moment you press Next episode is remembered as where the credits start (default: the last 2 minutes). The learned points sync between sticks. Playing the next episode when one ends is unchanged.
 ## 0.6.6
