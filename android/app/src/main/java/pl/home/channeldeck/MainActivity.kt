@@ -87,6 +87,8 @@ class MainActivity : Activity() {
     private var triedAltFormat = false
     private var netRetries = 0
     private var sampleJob: Job? = null
+    private var rebuilt = false; private var stutterTold = false
+    private lateinit var checkin: HaCheckin
     private var picture = "ok"          // ok | black | frozen (sampled from the video surface)
     private var recoveries = 0          // automatic restarts of the current channel after a stall/freeze
     private var retryJob: Job? = null
@@ -150,11 +152,13 @@ class MainActivity : Activity() {
         repo = Repo(prefs, filesDir)
         vod = VodRepo(this, prefs); ser = SeriesRepo(this, prefs); curRepo = vod; playRepo = vod
         vod.warmProgress(); ser.warmProgress()
-        prefs.sync.onChange = { changed() }
+        checkin = HaCheckin(applicationContext, prefs)
+        prefs.sync.onChange = { changed(); checkin.nudge() }
         prefs.sync.onRemote = { keys -> handleRemote(keys) }
         buildUi()
         applyIntentConfig(intent)
         apiServer = ApiServer(8765, apiHost).also { it.start() }
+        scope.launch { checkin.run { resumed } }
         advertise()
         startFlow()
         handleIntentCmd(intent)
@@ -243,8 +247,14 @@ class MainActivity : Activity() {
         stay.requestFocus()
     }
 
-    override fun onResume() { super.onResume(); resumed = true; changed() }
-    override fun onPause() { super.onPause(); resumed = false; changed() }
+    override fun onResume() { super.onResume(); resumed = true; changed(); checkin.nudge() }
+    override fun onPause() {
+        super.onPause(); resumed = false
+        // the TV may be about to lose power: keep the exact position and send it now
+        val m = vodPlaying; val p = player
+        if (m != null && p != null && p.playbackState == Player.STATE_READY) playRepo.saveProgress(m, p.currentPosition, p.duration)
+        changed(); checkin.nudge()
+    }
 
     /** adb am start -n pl.home.channeldeck/.MainActivity --es server http://h:p --es user U --es pass P */
     private fun applyIntentConfig(i: android.content.Intent?): Boolean {
@@ -716,7 +726,7 @@ class MainActivity : Activity() {
         measureJob?.cancel(); epgJob?.cancel()
         prefs.lastChannel = c.id; prefs.lastGroup = if (playCtx == Repo.SEARCH || playCtx == Repo.LIVE) c.groupId else playCtx
         if (fmt == prefs.format && !retry) { triedAltFormat = false; netRetries = 0; retryJob?.cancel() }
-        if (!retry) recoveries = 0
+        if (!retry) { recoveries = 0; rebuilt = false; stutterTold = false }
         sampleJob?.cancel(); if (picture != "ok") { picture = "ok"; changed() }
         val p = ensurePlayer()
         p.setMediaItem(MediaItem.fromUri(repo.streamUrl(c, fmt))); p.prepare(); p.playWhenReady = true
@@ -808,6 +818,7 @@ class MainActivity : Activity() {
         sampleJob?.cancel()
         sampleJob = scope.launch {
             var dark = 0; var same = 0; var last = 0L; var stuck = 0; var lastPos = -1L; var good = 0; var buffering = 0
+            var lastDrop = -1; var lastShown = 0; var choppy = 0
             while (true) {
                 kotlinx.coroutines.delay(2000)
                 val p = player ?: return@launch
@@ -824,6 +835,18 @@ class MainActivity : Activity() {
                 val pos = p.currentPosition
                 stuck = if (pos == lastPos) stuck + 1 else 0; lastPos = pos
                 if (stuck >= 4) { if (recover(c, "stalled")) return@launch else stuck = 0 }
+                // stutter: sound and position carry on, but most video frames are thrown away for being late
+                p.videoDecoderCounters?.let { dc ->
+                    dc.ensureUpdated()
+                    val dropped = dc.droppedBufferCount - lastDrop; val shown = dc.renderedOutputBufferCount - lastShown
+                    choppy = if (lastDrop >= 0 && dropped >= 10 && dropped > shown) choppy + 1 else 0
+                    lastDrop = dc.droppedBufferCount; lastShown = dc.renderedOutputBufferCount
+                }
+                if (choppy >= 5) {
+                    choppy = 0
+                    if (!rebuilt) { rebuildPlayer(c); return@launch }
+                    if (!stutterTold) { stutterTold = true; flashBanner("⚠ Picture stuttering – try another version of this channel") }
+                }
                 val bmp = grabFrame() ?: continue
                 val px = IntArray(48 * 27); bmp.getPixels(px, 0, 48, 0, 0, 48, 27); bmp.recycle()
                 var maxL = 0; var h = 1125899906842597L
@@ -842,6 +865,14 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    /** A stream restart does not always clear heavy frame dropping, so throw the player and its decoders away (once per channel). */
+    private fun rebuildPlayer(c: Channel) {
+        rebuilt = true
+        flashBanner("Picture stuttering – restarting the player")
+        playerView.player = null; player?.release(); player = null
+        play(c, retry = true)
     }
 
     /** Restart the current channel after a stall/freeze (max 3 times per channel, then the problem is reported instead). */
@@ -960,7 +991,18 @@ class MainActivity : Activity() {
                 else -> "Paired  ·  no contact for ${ago / 3600} h  ·  is Home Assistant running?"
             }
         }
+        fun syncText(): String {
+            val ago = (System.currentTimeMillis() - checkin.lastOk) / 1000
+            return checkin.problem?.let { "Not syncing  ·  $it" } ?: if (checkin.lastOk == 0L) "Waiting for the first check-in" else "Synced ${if (ago < 90) "just now" else "${ago / 60} min ago"}"
+        }
         val haRow = NeonRow(this, "Home Assistant", haText())
+        val syncRow = NeonRow(this, "Watch history sync", syncText() + "  ·  ${prefs.haUrl.ifEmpty { "address found automatically" }}  ·  OK to change")
+        syncRow.setOnClickListener {
+            closeSettings()
+            askText("Home Assistant address", "http://192.168.1.10:8123", prefs.haUrl, "Only needed if this TV cannot find Home Assistant by itself", onCancel = { openSettings() }) { v ->
+                prefs.haUrl = if (v.isBlank() || v.startsWith("http")) v else "http://$v"; checkin.nudge(); openSettings()
+            }
+        }
         val pair = NeonRow(this, "Allow pairing again", "OK to let a Home Assistant pair with this TV for 5 minutes")
         pair.setOnClickListener { prefs.pairOpenUntil = System.currentTimeMillis() + 300_000; pair.set("Open for 5 minutes – now click Configure in Home Assistant") }
         val upd = NeonRow(this, "Software update", "Version ${updater.installed}  ·  OK to check for a new version")
@@ -979,7 +1021,7 @@ class MainActivity : Activity() {
             }
         }
         updater.available?.let { upd.set("Version ${it.version} is available  ·  OK to download and install") }
-        val panel = SettingsPanel(this, listOf(fmt, refresh, name, yieldRow, haRow, pair, upd, api)) { }
+        val panel = SettingsPanel(this, listOf(fmt, refresh, name, yieldRow, haRow, syncRow, pair, upd, api)) { }
         settingsPanel = panel; root.addView(panel, FrameLayout.LayoutParams(-1, -1)); banner.bringToFront()
     }
     private fun closeSettings() { settingsPanel?.let { root.removeView(it) }; settingsPanel = null; home.settings.requestFocus() }
@@ -1059,6 +1101,7 @@ class MainActivity : Activity() {
     private fun openSection(repo: VodRepo, view: MoviesView) {
         if (!prefs.configured) return
         curRepo = repo; curView = view
+        checkin.nudge()
         home.visibility = View.GONE; view.visibility = View.VISIBLE; view.alpha = 0f; view.animate().alpha(1f).setDuration(240).start()
         if (repo.ready) { view.rebuild(); view.focusDefault(); if (repo.cacheAgeMs() > 12 * 3600_000L) refreshSection(repo, view, quiet = true) }
         else {
@@ -1786,6 +1829,7 @@ class MainActivity : Activity() {
             "continue" -> continueOther(j.optString("from").takeIf { it.isNotEmpty() })?.let { ok.put("title", it) } ?: err("nothing to continue")
             "config" -> {
                 if (j.has("name")) prefs.sync.deviceName = j.getString("name")
+                if (j.has("ha_url")) { prefs.haUrl = j.getString("ha_url"); checkin.nudge() }
                 if (j.has("yield")) prefs.sync.yieldToOthers = j.getBoolean("yield")
                 publishNp(quiet = true); changed(); ok
             }

@@ -60,6 +60,7 @@ action:
   - service: ha_iptv.sleep_timer
     data: {minutes: 45, turn_off_tv: true}
 ```
+- Sticks also check in themselves (`POST /api/ha_iptv/checkin`, signed with the pairing token): on every change while you watch, and every 30 s while the app is open. Only one TV needs to be on, and Home Assistant does not need to know its address. The stick finds Home Assistant on the network; if it cannot, type the address in **Settings > Watch history sync**, which also shows when it last synced.
 
 ## Third-party
 - MP2 (MPEG-1 Layer II) audio is decoded in software with [JLayer](https://github.com/umjammer/jlayer) (LGPL-2.0), used as an unmodified Maven dependency, because many Android TV devices have no MP2 decoder. Other libraries: AndroidX Media3 (Apache-2.0), Coil (Apache-2.0).

@@ -24,6 +24,10 @@ class Prefs(private val ctx: Context) {
     var paired: Boolean
         get() = sp.getBoolean("paired", false)
         set(v) = sp.edit().putBoolean("paired", v).apply()
+    /** Home Assistant's local address, for the stick's own check-ins. */
+    var haUrl: String
+        get() = sp.getString("ha_url", "") ?: ""
+        set(v) = sp.edit().putString("ha_url", v.trim().trimEnd('/')).apply()
     init { if (!sp.contains("paired") && sp.contains("token")) paired = true }
     @Volatile var pairOpenUntil = 0L
     fun pairingOpen() = !paired || System.currentTimeMillis() < pairOpenUntil

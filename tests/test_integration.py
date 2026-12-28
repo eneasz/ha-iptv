@@ -117,7 +117,7 @@ async def test_sleep_timer(hass, api, entry, freezer):
     freezer.tick(timedelta(minutes=10, seconds=1))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    calls = [c.kwargs.get("cmd") for c in api.command.call_args_list]
+    calls = [c.kwargs.get("cmd") for c in api.command.call_args_list if c.kwargs.get("cmd") != "config"]
     assert calls == ["stop", "home"]
 
 
@@ -256,7 +256,7 @@ async def test_continue_here_with_nothing_to_continue_reports_it(hass: HomeAssis
 async def test_name_is_pushed_to_the_app(hass: HomeAssistant, api, entry):
     hass.config_entries.async_update_entry(entry, options={**entry.options, "device_name": "Bedroom"})
     await _setup(hass, entry)
-    api.command.assert_any_call(cmd="config", name="Bedroom")
+    assert any(c.kwargs.get("cmd") == "config" and c.kwargs.get("name") == "Bedroom" for c in api.command.await_args_list)
 
 
 def _zc(host="5.6.7.8"):
@@ -393,3 +393,23 @@ async def test_options_send_login(hass, api, entry):
     assert r["type"] == "create_entry"
     api.provision_set.assert_awaited_once_with("http://p:80", "u", "pw")
     assert "provider_password" not in r["data"]
+
+
+async def test_checkin_view_needs_the_pairing_signature(hass, api, entry, hass_client_no_auth):
+    import json
+
+    from custom_components.ha_iptv.checkin import SIG_HEADER, sign
+    from custom_components.ha_iptv.const import CONF_TOKEN
+
+    await _setup(hass, entry)
+    client = await hass_client_no_auth()
+    token = entry.data[CONF_TOKEN]
+    raw = json.dumps({"device": "zz", "nonce": "n1", "entries": {"vod:5": ["40000,900000", 1000]}}).encode()
+    assert (await client.post("/api/ha_iptv/checkin", data=raw)).status == 401
+    assert (await client.post("/api/ha_iptv/checkin", data=raw, headers={SIG_HEADER: sign("wrong", raw)})).status == 401
+    r = await client.post("/api/ha_iptv/checkin", data=raw, headers={SIG_HEADER: sign(token, raw)})
+    assert r.status == 200
+    out = await r.read()
+    assert r.headers[SIG_HEADER] == sign(token, b"n1" + out) and json.loads(out)["entries"]["vod:5"][0] == "40000,900000"
+    bad = b"[1]"
+    assert (await client.post("/api/ha_iptv/checkin", data=bad, headers={SIG_HEADER: sign(token, bad)})).status == 400

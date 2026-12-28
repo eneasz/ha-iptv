@@ -27,6 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
+from .checkin import CheckinView
 from .const import DOMAIN
 
 TOKEN_TTL = 600  # seconds a rewritten URL stays valid
@@ -394,6 +395,7 @@ async def async_register_views(hass: HomeAssistant) -> None:
     hass.http.register_view(SearchView(hass))
     hass.http.register_view(FavView(hass, cache))
     hass.http.register_view(EpgView(hass))
+    hass.http.register_view(CheckinView(hass))
     try:
         await _async_register_panel(hass)
     except Exception:  # never let the player panel stop the integration from loading

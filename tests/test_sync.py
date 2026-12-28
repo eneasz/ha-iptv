@@ -178,7 +178,8 @@ async def test_wiped_stick_is_started_over(hub):
 async def test_name_is_sent_when_a_stick_connects(hub):
     a, b = _pair(hub)
     await hub.async_sync(a)
-    a.api.command.assert_any_call(cmd="config", name="Living room")
+    cmd = a.api.command.await_args_list[0].kwargs
+    assert cmd["cmd"] == "config" and cmd["name"] == "Living room"
 
 
 async def test_hub_state_survives_restart(hass, hass_storage):
@@ -245,3 +246,15 @@ async def test_continue_with_nothing_or_itself_is_an_error(hub):
         await async_continue(hub, b)
     with pytest.raises(HomeAssistantError, match="same TV"):
         await async_continue(hub, a, a)
+
+
+# ------------------------------------------------------------------ sticks checking in themselves
+async def test_checkin_hands_over_with_only_one_stick_on(hub):
+    a, b = _pair(hub)
+    a.async_update_listeners = b.async_update_listeners = lambda: None
+    a.connected = b.connected = False                       # HA cannot reach either of them
+    first = await hub.async_checkin(a, {"device": "aaaa", "entries": {"vod:9": ["60000,600000", NOW]}})
+    got = await hub.async_checkin(b, {"device": "bbbb"})    # the living room is off by now
+    assert got["entries"]["vod:9"][0] == "60000,600000" and hub.devices["bbbb"] == "entry_bbbb"
+    again = await hub.async_checkin(b, {"device": "bbbb", "boot": got["boot"], "rev": got["rev"]})
+    assert "entries" not in again and first["rev"] == got["rev"]

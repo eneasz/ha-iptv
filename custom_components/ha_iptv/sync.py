@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.storage import Store
 
 from .api import HaIptvError
@@ -56,6 +58,9 @@ class SyncHub:
         self._need_full: set[str] = set()
         self._lock = asyncio.Lock()
         self.last_sync: datetime | None = None
+        # for sticks that check in themselves: a new `boot` after a restart makes them send everything again
+        self.boot = secrets.token_hex(4)
+        self.rev = 0
 
     # ------------------------------------------------------------------ storage
     async def async_load(self) -> None:
@@ -119,9 +124,15 @@ class SyncHub:
             self.last_sync = datetime.now(timezone.utc)
 
     async def _send_config(self, coord: HaIptvCoordinator) -> None:
-        name = coord.device_name
-        if name:
-            await coord.api.command(cmd="config", name=name)
+        cmd: dict[str, Any] = {}
+        if name := coord.device_name:
+            cmd["name"] = name
+        try:
+            cmd["ha_url"] = get_url(self.hass, allow_external=False, allow_cloud=False)
+        except NoURLAvailableError:
+            pass
+        if cmd:
+            await coord.api.command(cmd="config", **cmd)
 
     async def _pull_and_relay(self, coord: HaIptvCoordinator) -> None:
         eid = coord.entry.entry_id
@@ -140,6 +151,10 @@ class SyncHub:
         self._save()
         if not changed:
             return
+        self.rev += 1
+        await self._relay(eid, changed)
+
+    async def _relay(self, eid: str, changed: dict[str, list]) -> None:
         for oid, other in list(self.coords.items()):
             if oid == eid or not other.connected:
                 continue
@@ -148,6 +163,26 @@ class SyncHub:
             except HaIptvError as err:
                 _LOGGER.debug("relay to %s failed: %s", other.entry.title, err)
                 self._need_full.add(oid)
+
+    async def async_checkin(self, coord: HaIptvCoordinator, body: dict) -> dict:
+        """A stick calls in: merge what it sends, answer with everything if it is behind. Works even when HA cannot reach it."""
+        eid = coord.entry.entry_id
+        async with self._lock:
+            dev = str(body.get("device") or "")[:32]
+            if dev:
+                self.devices[dev] = eid
+            changed = merge_entries(self.entries, body.get("entries") or {})
+            if changed:
+                self.rev += 1
+            self._save()
+            reply: dict[str, Any] = {"boot": self.boot, "rev": self.rev}
+            if body.get("boot") != self.boot or body.get("rev") != self.rev:
+                reply["entries"] = dict(self.entries)
+            self.last_sync = datetime.now(timezone.utc)
+        if changed:
+            self.hass.async_create_task(self._relay(eid, changed))
+        coord.async_update_listeners()
+        return reply
 
     def _dev(self, coord: HaIptvCoordinator) -> str | None:
         eid = coord.entry.entry_id
