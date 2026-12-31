@@ -66,6 +66,11 @@ class Prefs(private val ctx: Context) {
         try { val o = org.json.JSONObject(sp.getString("quality", "{}") ?: "{}"); o.keys().forEach { m[it] = o.getString(it) } } catch (e: Exception) {}
         m
     }
+    /** Audio track picked for a channel on this stick: track id, language, position among the audio tracks. */
+    fun audioChoice(channel: String): Triple<String, String, Int>? = sp.getString("audio:$channel", null)?.split("|")
+        ?.let { if (it.size == 3) Triple(it[0], it[1], it[2].toIntOrNull() ?: 0) else null }
+    fun setAudioChoice(channel: String, id: String, language: String, index: Int) { sp.edit().putString("audio:$channel", "$id|$language|$index").apply() }
+
     fun measured(id: String): IntArray? = q[id]?.split(",")?.let { if (it.size == 3) intArrayOf(it[0].toInt(), it[1].toInt(), it[2].toInt()) else null }
     fun setMeasured(id: String, w: Int, h: Int, fps: Int) {
         val v = "$w,$h,$fps"; if (q[id] == v) return

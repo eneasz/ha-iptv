@@ -704,7 +704,7 @@ class MainActivity : Activity() {
                         play(c2, fmt = if (prefs.format == "m3u8") "ts" else "m3u8")
                     } else { status.visibility = View.VISIBLE; status.text = "Can't play ${c2.name}\n${error.errorCodeName}"; lastError = error.errorCodeName; errId = c2.id; changed() }
                 }
-                override fun onTracksChanged(tracks: Tracks) { readTech(tracks) }
+                override fun onTracksChanged(tracks: Tracks) { pickLiveAudio(tracks); readTech(tracks) }
                 override fun onIsPlayingChanged(isPlaying: Boolean) { changed() }
                 override fun onPlaybackStateChanged(state: Int) {
                     changed()
@@ -719,6 +719,7 @@ class MainActivity : Activity() {
     }
 
     private fun play(c: Channel, banner: Boolean = false, fmt: String = prefs.format, ctx: String? = null, retry: Boolean = false) {
+        closeTracks()
         playing = c; stopped = false; lastError = null
         dismissSplash(); home.visibility = View.GONE; settingsPanel?.let { root.removeView(it); settingsPanel = null }
         if (ctx != null) playCtx = ctx else if (playCtx.isEmpty() || !repo.inGroup(playCtx, c.id)) playCtx = c.groupId
@@ -729,6 +730,7 @@ class MainActivity : Activity() {
         if (!retry) { recoveries = 0; rebuilt = false; stutterTold = false }
         sampleJob?.cancel(); if (picture != "ok") { picture = "ok"; changed() }
         val p = ensurePlayer()
+        resetAudioChoice(p, if (isPolish(c)) "pl" else null)
         p.setMediaItem(MediaItem.fromUri(repo.streamUrl(c, fmt))); p.prepare(); p.playWhenReady = true
         chanAdapter.activeIdx = repo.channels(browseGroup).indexOfFirst { it.id == c.id }
         chanAdapter.notifyDataSetChanged()
@@ -740,6 +742,40 @@ class MainActivity : Activity() {
             if (playing?.id != c.id) return@launch
             playEpg = l; playEpgLoading = false; refreshInfo()
         }
+    }
+
+    // ---------------------------------------------------------------- live audio language
+    private fun isPolish(c: Channel) = c.name.startsWith("PL")
+
+    /** Overrides belong to one stream: drop them before the next, keeping only the language to prefer. */
+    private fun resetAudioChoice(p: ExoPlayer, language: String?) {
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO).setPreferredAudioLanguage(language).build()
+    }
+
+    /** Providers reorder a channel's audio tracks between connections, so select again each time they are announced:
+     *  the track picked earlier for this channel, otherwise Polish on a Polish channel. */
+    private fun pickLiveAudio(tracks: Tracks) {
+        val p = player ?: return
+        val c = playing?.takeIf { vodPlaying == null } ?: return
+        val all = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { g -> (0 until g.length).map { g to it } }
+        val usable = all.filter { (g, i) -> g.isTrackSupported(i) }
+        fun fmt(t: Pair<Tracks.Group, Int>) = t.first.getTrackFormat(t.second)
+        val saved = prefs.audioChoice(c.id)
+        val want = if (saved != null) {
+            val (id, language, index) = saved
+            usable.firstOrNull { fmt(it).id == id && fmt(it).language.orEmpty() == language }
+                ?: usable.firstOrNull { language.isNotEmpty() && fmt(it).language == language }
+                ?: all.getOrNull(index)?.takeIf { language.isEmpty() && it in usable }
+        } else if (isPolish(c)) {
+            usable.firstOrNull { fmt(it).language == "pl" && fmt(it).roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO == 0 }
+        } else null
+        if (want == null || want.first.isTrackSelected(want.second)) return
+        selectAudio(p, want.first, want.second)
+    }
+
+    private fun selectAudio(p: ExoPlayer, g: Tracks.Group, i: Int) {
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, listOf(i))).build()
     }
 
     // ---------------------------------------------------------------- info card
@@ -1159,6 +1195,7 @@ class MainActivity : Activity() {
     private fun startVod(m: Movie, startMs: Long) {
         vodPlaying = m; tech = null; playSince = System.currentTimeMillis()
         val p = ensurePlayer()
+        resetAudioChoice(p, null)
         p.setMediaItem(MediaItem.fromUri(playRepo.movieUrl(m)), startMs); p.prepare(); p.playWhenReady = true
         status.visibility = View.VISIBLE; status.text = "…"
         showVodBar(true)
@@ -1256,7 +1293,7 @@ class MainActivity : Activity() {
         vodBarJob?.cancel()
         vodBarJob = scope.launch { kotlinx.coroutines.delay(if (keep) 5000 else 4000); if (player?.isPlaying == true) vodBar.visibility = View.GONE else vodBarJob = null }
     }
-    // ---- audio / subtitle picker (MENU while a film plays)
+    // ---- audio / subtitle picker (MENU while a film or a channel is full screen)
     private var trackPanel: FrameLayout? = null
     private fun closeTracks() { trackPanel?.let { root.removeView(it) }; trackPanel = null }
     private fun showTracks() {
@@ -1266,10 +1303,11 @@ class MainActivity : Activity() {
         fun heading(t: String) = TextView(ctx).apply { text = t; setTextColor(Neon.CYAN); textSize = 14f; letterSpacing = 0.2f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(dp(6), dp(14), 0, dp(8)) }
         fun lang(f: androidx.media3.common.Format, n: Int): String {
             val l = f.language
-            val name = if (l.isNullOrEmpty() || l == "und") "Track $n" else java.util.Locale(l).getDisplayLanguage(java.util.Locale.ENGLISH).replaceFirstChar { it.uppercase() }
+            val name = if (l.isNullOrEmpty() || l == "und") "Track $n" else if (l == "org") "Original" else java.util.Locale(l).getDisplayLanguage(java.util.Locale.ENGLISH).replaceFirstChar { it.uppercase() }
             return (f.label?.takeIf { it.isNotBlank() && !it.equals(name, true) }?.let { "$name · $it" } ?: name)
         }
         var first: View? = null; var audioPick: View? = null; var inSubs = false; var n = 0
+        val live = playing?.takeIf { vodPlaying == null }
         fun add(title: String, value: String, selected: Boolean, action: () -> Unit) {
             val r = NeonRow(ctx, (if (selected) "✓  " else "     ") + title, value)
             if (value.isEmpty()) r.valueTv.visibility = View.GONE
@@ -1284,10 +1322,14 @@ class MainActivity : Activity() {
         for (g in groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
             n++; val f = g.getTrackFormat(i)
             add(lang(f, n), listOfNotNull(Quality.acodec(f.sampleMimeType).takeIf { it.isNotEmpty() }, f.channelCount.takeIf { it > 0 }?.let { "$it ch" }).joinToString(" · "), g.isTrackSelected(i)) {
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, listOf(i))).build()
+                if (live != null) {
+                    val before = groups.filter { it.type == C.TRACK_TYPE_AUDIO }.takeWhile { it !== g }.sumOf { it.length }
+                    prefs.setAudioChoice(live.id, f.id.orEmpty(), f.language.orEmpty(), before + i)
+                }
+                selectAudio(p, g, i)
             }
         }
-        if (n == 0) col.addView(TextView(ctx).apply { text = "Only one audio track"; setTextColor(Neon.MUTED); textSize = 16f; setPadding(dp(6), 0, 0, dp(6)) })
+        if (n == 0) col.addView(TextView(ctx).apply { text = if (groups.isEmpty()) "Still loading – try again in a moment" else "Only one audio track"; setTextColor(Neon.MUTED); textSize = 16f; setPadding(dp(6), 0, 0, dp(6)) })
         col.addView(heading("SUBTITLES")); inSubs = true
         val textOn = !p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) && groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
         add("Off", "", !textOn) { p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() }
@@ -1435,6 +1477,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val k = e.keyCode
         if (vodPlaying != null) return vodKey(e)
+        if (trackPanel != null) { if (e.action == KeyEvent.ACTION_DOWN && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU)) { closeTracks(); return true }; return super.dispatchKeyEvent(e) }
         val sec = activeSection()
         if (sec != null) {
             if (e.action == KeyEvent.ACTION_DOWN) {
@@ -1540,7 +1583,8 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_DPAD_LEFT -> { showOverlay(true); return true }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_INFO ->
                 { if (infoPanel.visibility == View.VISIBLE && k != KeyEvent.KEYCODE_INFO) { infoPanel.visibility = View.GONE; showOverlay(false) } else showInfo(); return true }
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MENU -> { showOverlay(false); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { showOverlay(false); return true }
+            KeyEvent.KEYCODE_MENU -> { if (playing != null && !stopped) { infoJob?.cancel(); infoPanel.visibility = View.GONE; showTracks() } else showOverlay(false); return true }
             KeyEvent.KEYCODE_BACK -> {
                 // from the picture BACK returns to the list you came from (leave the app with HOME)
                 if (infoPanel.visibility == View.VISIBLE) { infoPanel.visibility = View.GONE; return true }

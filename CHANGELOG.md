@@ -1,4 +1,7 @@
 # Changelog
+## 0.6.10
+- App 0.9.10: **audio track picker on live TV.** Press MENU (≡) while a channel is full screen, the same as for films and series. The choice is remembered per channel on that stick. Right still opens the channel list.
+- App 0.9.10: channels whose name starts with PL now start in Polish when the stream has a Polish track, unless you picked another one. Before, a channel with Polish and original-language tracks could come up in either.
 ## 0.6.9
 - **Sticks check in with Home Assistant themselves** (app 0.9.9). Watch history, resume points and favourites now sync even when Home Assistant cannot find the stick, and only one TV needs to be on at a time: the stick sends changes as you watch and fetches what it missed when you open the app. The stick finds Home Assistant on the network, or you can type its address in **Settings > Watch history sync**, which also shows when it last synced. Needs both the integration and the app updated.
 - App 0.9.9: if live TV starts throwing away most video frames (picture stutters while sound carries on), the player is rebuilt once; if that does not help you are told to try another version of the channel.
