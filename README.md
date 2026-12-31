@@ -21,6 +21,7 @@ tests/              pytest-homeassistant-custom-component suite
 
 ## App
 - **Movies and Series** (Xtream VOD): categories, poster grid, "Recently added", "Continue watching", search ("Find"), film cards and a show card with season tabs and episodes. Remembers where you stopped, plays the next episode by itself, shows the real stream quality (4K / FHD / HD / SD, codec, audio) and has an audio and subtitle picker (MENU).
+- **Subtitle search** (films and series): MENU > *Search online…* looks on [SubDL](https://subdl.com) in your preferred languages (**Settings > Subtitle languages**), with timing adjustment. It needs your own free SubDL API key, entered in Home Assistant (*HA IPTV > Configure*) or in **Settings > Subtitle search key**. The title's TMDB id or name is sent to SubDL.
 - Audio and subtitles: MENU while a channel, film or episode is full screen. The audio choice for a channel is remembered; PL channels default to Polish.
 - Regions (text before `|` in group names: UK, IE, PL…) → groups → channels; reorderable at both levels (hold OK / MENU), remembers last position.
 - Plays MP2 audio even on devices without an MP2 decoder.

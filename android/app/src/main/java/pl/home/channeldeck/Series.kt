@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class Ep(val id: String, val season: Int, val num: Int, val title: String, val ext: String, val secs: Int)
-data class SeriesInfo(val plot: String, val genre: String, val cast: String, val director: String, val seasons: List<Pair<Int, List<Ep>>>) {
+data class SeriesInfo(val plot: String, val genre: String, val cast: String, val director: String, val seasons: List<Pair<Int, List<Ep>>>, val tmdb: String = "") {
     val flat: List<Ep> by lazy { seasons.flatMap { it.second } }
 }
 
@@ -98,7 +98,7 @@ class SeriesRepo(ctx: Context, prefs: Prefs) : VodRepo(ctx, prefs, true) {
                 }
             }
             seasons.sortBy { it.first }
-            return@withContext SeriesInfo(s("plot"), s("genre"), s("cast").split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", "), s("director"), seasons).also { infoCache[m.id] = it }
+            return@withContext SeriesInfo(s("plot"), s("genre"), s("cast").split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", "), s("director"), seasons, s("tmdb").ifEmpty { s("tmdb_id") }).also { infoCache[m.id] = it }
         } catch (e: Exception) { }
         null
     }

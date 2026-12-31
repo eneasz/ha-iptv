@@ -51,6 +51,14 @@ class Prefs(private val ctx: Context) {
     var lastChannel: String
         get() = sync.get("last:live")?.substringBefore('|') ?: ""
         set(v) { sync.put("last:live", "$v|$lastGroup") }
+    /** Subtitle search: languages in order of preference, and the viewer's own SubDL key. Both are shared between the sticks. */
+    var subLanguages: List<String>
+        get() = SubLang.parse(sync.get("cfg:sublangs"))
+        set(v) { sync.put("cfg:sublangs", v.joinToString(",")) }
+    var subdlKey: String
+        get() = sync.get("cfg:subdlkey") ?: ""
+        set(v) { sync.put("cfg:subdlkey", v.trim()) }
+
     /** "m3u8" or "ts" – whichever last worked. */
     var format: String
         get() = sp.getString("format", "m3u8") ?: "m3u8"

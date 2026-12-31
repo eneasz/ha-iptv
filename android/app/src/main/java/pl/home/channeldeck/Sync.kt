@@ -15,7 +15,7 @@ import java.security.SecureRandom
  * Each local change also gets a per-device sequence number: Home Assistant pulls "everything after seq N", so clock differences
  * between sticks can never hide an edit from it.
  *
- * Keys:  fav:<channel>  order:groups  order:regions  last:live  vod:<id>  ser:<episode>  serlast:<series>  serwatched:<episode>  np:<device>
+ * Keys:  fav:<channel>  order:groups  order:regions  last:live  vod:<id>  ser:<episode>  serlast:<series>  serwatched:<episode>  np:<device>  cfg:sublangs  cfg:subdlkey
  * Provider credentials are never stored here.
  */
 class SyncStore(ctx: Context) {

@@ -1,4 +1,8 @@
 # Changelog
+## 0.6.11
+- App 0.9.11: **subtitle search for films and series.** Press MENU (≡) while one is playing and pick **Search online…**. Subtitles come from [SubDL](https://subdl.com), matched by the film or episode's TMDB id (by name when there is none). They are drawn over the video, so the stream is not reconnected, can be shifted earlier or later in 0.5 s steps, and come back when you resume.
+- App 0.9.11: **Settings > Subtitle languages** chooses the languages to search for, in order of preference (default Polish, then English).
+- Needs a free SubDL API key: paste it in Home Assistant (**HA IPTV > Configure**) or type it in **Settings > Subtitle search key**. The key and languages are shared between your sticks through Home Assistant.
 ## 0.6.10
 - App 0.9.10: **audio track picker on live TV.** Press MENU (≡) while a channel is full screen, the same as for films and series. The choice is remembered per channel on that stick. Right still opens the channel list.
 - App 0.9.10: channels whose name starts with PL now start in Polish when the stream has a Polish track, unless you picked another one. Before, a channel with Polish and original-language tracks could come up in either.

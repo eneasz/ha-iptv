@@ -36,7 +36,7 @@ import java.net.URLEncoder
 data class Movie(val id: String, val title: String, val year: String, val cat: String, val poster: String,
                  val rating: Float, val ext: String, val added: Long, val is4k: Boolean, val ep: Boolean = false)   // ep: an episode; its `cat` then holds the series id
 data class VCat(val id: String, val label: String, val count: Int)
-data class VodInfo(val plot: String, val genre: String, val duration: String, val cast: String, val director: String)
+data class VodInfo(val plot: String, val genre: String, val duration: String, val cast: String, val director: String, val tmdb: String = "")
 
 /** Lower-case, accent-free, letters and digits only – for searching titles. */
 fun normText(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
@@ -275,7 +275,7 @@ open class VodRepo(ctx: Context, protected val prefs: Prefs, protected val serie
             val o = JSONObject(txt).optJSONObject("info") ?: return@withContext null
             fun s(k: String) = if (o.isNull(k)) "" else o.optString(k, "").trim()
             val dur = s("duration").ifEmpty { o.optInt("duration_secs", 0).let { if (it > 0) "${it / 3600}h ${it % 3600 / 60}m" else "" } }
-            return@withContext VodInfo(s("plot").ifEmpty { s("description") }, s("genre"), dur, s("cast").ifEmpty { s("actors") }.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", "), s("director")).also { infoCache[m.id] = it }
+            return@withContext VodInfo(s("plot").ifEmpty { s("description") }, s("genre"), dur, s("cast").ifEmpty { s("actors") }.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", "), s("director"), s("tmdb_id")).also { infoCache[m.id] = it }
         } catch (e: Exception) { }
         null
     }

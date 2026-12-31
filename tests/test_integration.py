@@ -395,6 +395,16 @@ async def test_options_send_login(hass, api, entry):
     assert "provider_password" not in r["data"]
 
 
+async def test_options_send_subtitle_key(hass, api, entry):
+    await _setup(hass, entry)
+    api.subdl_key_set = AsyncMock(return_value=None)
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {"subdl_api_key": " abc123 "})
+    assert r["type"] == "create_entry"
+    api.subdl_key_set.assert_awaited_once_with("abc123")
+    assert "subdl_api_key" not in r["data"]
+
+
 async def test_checkin_view_needs_the_pairing_signature(hass, api, entry, hass_client_no_auth):
     import json
 

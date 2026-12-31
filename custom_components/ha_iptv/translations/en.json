@@ -70,13 +70,18 @@
           "device_name": "Name of this TV (shown on your other TVs, e.g. Living room)",
           "provider_server": "Send a provider login to this TV: server address",
           "provider_username": "Provider username",
-          "provider_password": "Provider password"
+          "provider_password": "Provider password",
+          "subdl_api_key": "SubDL API key (subtitle search)"
         },
-        "description": "Only fill the provider fields to set or replace the login on this TV; they are sent to the TV and not stored in Home Assistant."
+        "description": "Only fill the provider fields to set or replace the login on this TV; they are sent to the TV and not stored in Home Assistant.",
+        "data_description": {
+          "subdl_api_key": "Free key from subdl.com. It is sent to this TV and shared with your other TVs. Leave empty to keep the current one."
+        }
       }
     },
     "error": {
-      "login_failed": "The TV did not accept the login. It may already have one, or it is switched off."
+      "login_failed": "The TV did not accept the login. It may already have one, or it is switched off.",
+      "subdl_failed": "The TV did not accept the key. Check that the app is open and up to date."
     }
   },
   "entity": {

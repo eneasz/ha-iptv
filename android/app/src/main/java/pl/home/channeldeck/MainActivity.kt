@@ -102,6 +102,9 @@ class MainActivity : Activity() {
     private lateinit var ser: SeriesRepo
     private lateinit var curRepo: VodRepo; private lateinit var curView: MoviesView; private lateinit var playRepo: VodRepo
     private lateinit var vodBar: VodBar
+    private lateinit var subView: SubtitleOverlay
+    private lateinit var subStore: SubStore
+    private var embeddedSubsOff = false   // "Off" chosen for the subtitles inside a file
     private lateinit var skipPill: TextView
     private var pillKind = 0          // 0 hidden, 1 skip intro, 2 next episode / skip credits
     private var skipAt = 0L           // uptime of the last intro skip: a manual seek within 10 s refines the learned intro end
@@ -309,6 +312,9 @@ class MainActivity : Activity() {
 
         playerView = layoutInflater.inflate(R.layout.player_view, null) as PlayerView
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        subStore = SubStore(this)
+        subView = SubtitleOverlay(this) { player?.currentPosition }
+        root.addView(subView, FrameLayout.LayoutParams(-1, -1))
 
         banner = TextView(this).apply {
             setTextColor(Neon.TEXT); textSize = 22f; setPadding(dp(22), dp(12), dp(22), dp(12))
@@ -731,6 +737,7 @@ class MainActivity : Activity() {
         sampleJob?.cancel(); if (picture != "ok") { picture = "ok"; changed() }
         val p = ensurePlayer()
         resetAudioChoice(p, if (isPolish(c)) "pl" else null)
+        useSubtitle(null)
         p.setMediaItem(MediaItem.fromUri(repo.streamUrl(c, fmt))); p.prepare(); p.playWhenReady = true
         chanAdapter.activeIdx = repo.channels(browseGroup).indexOfFirst { it.id == c.id }
         chanAdapter.notifyDataSetChanged()
@@ -1057,7 +1064,19 @@ class MainActivity : Activity() {
             }
         }
         updater.available?.let { upd.set("Version ${it.version} is available  ·  OK to download and install") }
-        val panel = SettingsPanel(this, listOf(fmt, refresh, name, yieldRow, haRow, syncRow, pair, upd, api)) { }
+        fun subLangText() = prefs.subLanguages.joinToString(", ") { SubLang.name(it) } + "  ·  OK to change"
+        val subLang = NeonRow(this, "Subtitle languages", subLangText())
+        subLang.setOnClickListener { pickSubLanguages() }
+        subLangRow = { subLang.set(subLangText()); subLang.requestFocus() }
+        fun keyText() = prefs.subdlKey.let { k -> if (k.isEmpty()) "Not set  ·  free key from subdl.com, needed to search for subtitles online" else "Set  ·  •••• ${k.takeLast(4)}  ·  OK to change" }
+        val subKey = NeonRow(this, "Subtitle search key (SubDL)", keyText())
+        subKey.setOnClickListener {
+            closeSettings()
+            askText("SubDL API key", "paste or type your key", prefs.subdlKey, "Create a free account at subdl.com. Easier: send the key from Home Assistant (HA IPTV > Configure)", action = "Save", onCancel = { openSettings() }) { v ->
+                prefs.subdlKey = v; openSettings()
+            }
+        }
+        val panel = SettingsPanel(this, listOf(fmt, refresh, subLang, subKey, name, yieldRow, haRow, syncRow, pair, upd, api)) { }
         settingsPanel = panel; root.addView(panel, FrameLayout.LayoutParams(-1, -1)); banner.bringToFront()
     }
     private fun closeSettings() { settingsPanel?.let { root.removeView(it) }; settingsPanel = null; home.settings.requestFocus() }
@@ -1099,7 +1118,7 @@ class MainActivity : Activity() {
     private fun promptSearch() = askText("Search channels", "channel name   ·   press OK to type", repo.searchQ, "Find channels across all groups", onCancel = { resetHide() }) { doSearch(it) }
 
     /** Full-screen neon text prompt (used by channel and movie search). */
-    private fun askText(title: String, hintText: String, initial: String, sub: String, onCancel: () -> Unit = {}, onSubmit: (String) -> Unit) {
+    private fun askText(title: String, hintText: String, initial: String, sub: String, action: String = "Search", onCancel: () -> Unit = {}, onSubmit: (String) -> Unit) {
         val dlg = android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar_Fullscreen)
         val et = EditText(this).apply {
             setSingleLine(); hint = hintText; setText(initial); setSelectAllOnFocus(true); textSize = 26f
@@ -1109,7 +1128,7 @@ class MainActivity : Activity() {
             background = frame(false)
             setOnFocusChangeListener { _, f -> background = frame(f) }
         }
-        val go = NeonRow(this, "Search", sub).apply { setOnClickListener { dlg.dismiss(); onSubmit(et.text.toString()) } }
+        val go = NeonRow(this, action, sub).apply { setOnClickListener { dlg.dismiss(); onSubmit(et.text.toString()) } }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(16)) }
         head.addView(OrbView(this).apply { energy = 0.2f }, LinearLayout.LayoutParams(dp(56), dp(56)))
@@ -1196,6 +1215,7 @@ class MainActivity : Activity() {
         vodPlaying = m; tech = null; playSince = System.currentTimeMillis()
         val p = ensurePlayer()
         resetAudioChoice(p, null)
+        useSubtitle(subStore.load(subId(m)))
         p.setMediaItem(MediaItem.fromUri(playRepo.movieUrl(m)), startMs); p.prepare(); p.playWhenReady = true
         status.visibility = View.VISIBLE; status.text = "…"
         showVodBar(true)
@@ -1278,6 +1298,7 @@ class MainActivity : Activity() {
         publishNp(stoppedVod = m)
         player?.let { it.stop(); it.clearMediaItems() }
         vodJob?.cancel(); vodBarJob?.cancel(); retryJob?.cancel()
+        useSubtitle(null)
         vodPlaying = null; vodBar.visibility = View.GONE; status.visibility = View.GONE; skipPill.visibility = View.GONE; pillKind = 0
         val view = if (m.ep) seriesView else moviesView
         curView = view; curRepo = if (m.ep) ser else vod
@@ -1289,17 +1310,22 @@ class MainActivity : Activity() {
     private fun showVodBar(keep: Boolean = false) {
         val m = vodPlaying ?: return; val p = player ?: return
         vodBarUpdate(m.title, p.currentPosition, p.duration, !p.isPlaying)
-        vodBar.visibility = View.VISIBLE; vodBar.bringToFront(); status.bringToFront(); if (pillKind != 0) skipPill.bringToFront()
+        vodBar.visibility = View.VISIBLE; subView.raised(true); vodBar.bringToFront(); status.bringToFront(); if (pillKind != 0) skipPill.bringToFront()
         vodBarJob?.cancel()
-        vodBarJob = scope.launch { kotlinx.coroutines.delay(if (keep) 5000 else 4000); if (player?.isPlaying == true) vodBar.visibility = View.GONE else vodBarJob = null }
+        vodBarJob = scope.launch { kotlinx.coroutines.delay(if (keep) 5000 else 4000); if (player?.isPlaying == true) { vodBar.visibility = View.GONE; subView.raised(false) } else vodBarJob = null }
     }
     // ---- audio / subtitle picker (MENU while a film or a channel is full screen)
     private var trackPanel: FrameLayout? = null
-    private fun closeTracks() { trackPanel?.let { root.removeView(it) }; trackPanel = null }
-    private fun showTracks() {
+    private var subLangRow: (() -> Unit)? = null
+    private fun closeTracks() { trackPanel?.let { root.removeView(it) }; trackPanel = null; settingsPanel?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS }
+    private fun showTracks(focusTiming: Int = 0) {
         val p = player ?: return
+        var earlier: View? = null; var later: View? = null; var downloaded: View? = null
         val ctx = this
-        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        // two columns, audio | subtitles: files can carry dozens of tracks, and neither list should push the other out of reach
+        fun column() = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val audioCol = column(); val subCol = column()
+        var col = audioCol
         fun heading(t: String) = TextView(ctx).apply { text = t; setTextColor(Neon.CYAN); textSize = 14f; letterSpacing = 0.2f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(dp(6), dp(14), 0, dp(8)) }
         fun lang(f: androidx.media3.common.Format, n: Int): String {
             val l = f.language
@@ -1308,11 +1334,11 @@ class MainActivity : Activity() {
         }
         var first: View? = null; var audioPick: View? = null; var inSubs = false; var n = 0
         val live = playing?.takeIf { vodPlaying == null }
-        fun add(title: String, value: String, selected: Boolean, action: () -> Unit) {
+        fun add(title: String, value: String, selected: Boolean, close: Boolean = true, action: () -> Unit) {
             val r = NeonRow(ctx, (if (selected) "✓  " else "     ") + title, value)
             if (value.isEmpty()) r.valueTv.visibility = View.GONE
             r.minimumHeight = dp(58)
-            r.setOnClickListener { action(); closeTracks() }
+            r.setOnClickListener { if (close) closeTracks(); action() }
             col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
             if (first == null) first = r
             if (selected && audioPick == null && n > 0 && !inSubs) audioPick = r
@@ -1330,25 +1356,148 @@ class MainActivity : Activity() {
             }
         }
         if (n == 0) col.addView(TextView(ctx).apply { text = if (groups.isEmpty()) "Still loading – try again in a moment" else "Only one audio track"; setTextColor(Neon.MUTED); textSize = 16f; setPadding(dp(6), 0, 0, dp(6)) })
-        col.addView(heading("SUBTITLES")); inSubs = true
-        val textOn = !p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) && groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
-        add("Off", "", !textOn) { p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() }
+        col = subCol; col.addView(heading("SUBTITLES")); inSubs = true
+        val film = vodPlaying
+        val external = subView.active
+        val textOn = external == null && !p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) && groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        if (film != null) {
+            if (external != null) {
+                add("${SubLang.name(external.language)}  ·  downloaded", external.release, true) {}
+                downloaded = col.getChildAt(col.childCount - 1)
+                fun shift(ms: Long) {
+                    val a = subView.active ?: return
+                    val moved = a.copy(offset = a.offset + ms)
+                    subView.active = moved; subStore.put(subId(film), moved, true)
+                    closeTracks(); showTracks(focusTiming = if (ms > 0) 1 else -1)
+                }
+                val off = external.offset
+                val now = if (off == 0L) "not shifted" else String.format("now %.1f s %s", Math.abs(off) / 1000.0, if (off > 0) "later" else "earlier")
+                add("Text is late: show it 0.5 s earlier", now, false, close = false) { shift(-500) }
+                earlier = col.getChildAt(col.childCount - 1)
+                add("Text is early: show it 0.5 s later", now, false, close = false) { shift(500) }
+                later = col.getChildAt(col.childCount - 1)
+            }
+            add("Search online…", prefs.subLanguages.joinToString(", ") { SubLang.name(it) }, false) { searchSubtitles(film) }
+        }
+        add("Off", "", !textOn && external == null) {
+            film?.let { m -> subView.active?.let { subStore.put(subId(m), it, false) } }
+            embeddedSubsOff = true; useSubtitle(null)
+        }
         var t = 0
         for (g in groups) if (g.type == C.TRACK_TYPE_TEXT) for (i in 0 until g.length) {
             t++; val f = g.getTrackFormat(i)
             add(lang(f, t), "", textOn && g.isTrackSelected(i)) {
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, listOf(i))).build()
+                film?.let { m -> subView.active?.let { subStore.put(subId(m), it, false) } }
+                embeddedSubsOff = false; useSubtitle(null)
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, listOf(i))).build()
             }
         }
-        col.addView(Neon.keyHint(ctx, "BACK", "to close"))
-        val sv = android.widget.ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(col) }
+        fun scroller(c: LinearLayout) = android.widget.ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(c) }
+        val columns = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(scroller(audioCol), LinearLayout.LayoutParams(0, -1, 1f).apply { rightMargin = dp(12) })
+            addView(scroller(subCol), LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(12) })
+        }
+        val page = column().apply { addView(columns, LinearLayout.LayoutParams(-1, 0, 1f)); addView(Neon.keyHint(ctx, "BACK", "to close")) }
         val panel = FrameLayout(ctx).apply {
             setBackgroundColor(Color.argb(235, 4, 8, 22)); isClickable = true
-            addView(sv, FrameLayout.LayoutParams(dp(520), -1, Gravity.CENTER).apply { topMargin = dp(36); bottomMargin = dp(36) })
+            addView(page, FrameLayout.LayoutParams(dp(864), -1, Gravity.CENTER).apply { topMargin = dp(28); bottomMargin = dp(28) })
         }
         trackPanel = panel; root.addView(panel, FrameLayout.LayoutParams(-1, -1)); vodBar.visibility = View.GONE; vodBarJob?.cancel()
-        panel.post { (audioPick ?: first)?.requestFocus() }
+        panel.post { (when (focusTiming) { -1 -> earlier; 1 -> later; else -> null } ?: downloaded ?: audioPick ?: first)?.requestFocus() }
     }
+    // ---- subtitles from SubDL
+    private fun subId(m: Movie) = (if (m.ep) "ep-" else "vod-") + m.id
+
+    /** Show a downloaded subtitle (null = none). The file's own subtitles stay off while one is shown. */
+    private fun useSubtitle(a: ActiveSub?) {
+        subView.active = a; subView.raised(vodBar.visibility == View.VISIBLE)
+        player?.let { p -> p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, a != null || embeddedSubsOff).build() }
+    }
+
+    private suspend fun subQuery(m: Movie): SubQuery {
+        if (!m.ep) return SubQuery(vod.info(m)?.tmdb.orEmpty(), m.title, m.year)
+        val show = ser.movie(m.cat); val info = show?.let { ser.seriesInfo(it) }
+        val e = info?.flat?.firstOrNull { it.id == m.id }
+        if (show == null || info == null || e == null) throw SubError("the provider did not say which episode this is")
+        return SubQuery(info.tmdb, show.title, show.year, e.season, e.num)
+    }
+
+    /** A full-screen list in the same style as the audio & subtitles picker. */
+    private fun subPanel(title: String, note: String, rows: List<NeonRow>, focus: View? = null) {
+        closeTracks()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(this).apply { text = title; setTextColor(Neon.TEXT); textSize = 24f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(dp(6), 0, 0, dp(4)) })
+        col.addView(TextView(this).apply { text = note; setTextColor(Neon.MUTED); textSize = 15f; setPadding(dp(6), 0, 0, dp(14)) })
+        settingsPanel?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS   // the remote must not wander into the rows behind
+        rows.forEach { r -> r.minimumHeight = dp(58); col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }) }
+        col.addView(Neon.keyHint(this, "BACK", "to close"))
+        val sv = android.widget.ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(col) }
+        val panel = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(if (settingsPanel != null) 255 else 235, 4, 8, 22)); isClickable = true; isFocusable = true
+            addView(sv, FrameLayout.LayoutParams(dp(640), -1, Gravity.CENTER).apply { topMargin = dp(36); bottomMargin = dp(36) })
+        }
+        trackPanel = panel; root.addView(panel, FrameLayout.LayoutParams(-1, -1)); vodBar.visibility = View.GONE; subView.raised(false); vodBarJob?.cancel()
+        panel.post { (focus ?: rows.firstOrNull() ?: panel).requestFocus() }
+    }
+
+    private var subJob: Job? = null
+    private fun searchSubtitles(m: Movie) {
+        val languages = prefs.subLanguages
+        val wanted = languages.joinToString(", ") { SubLang.name(it) }
+        val client = SubDl(prefs.subdlKey)
+        subPanel("Subtitles online", "Searching SubDL for $wanted…", emptyList())
+        val mine = trackPanel
+        subJob?.cancel()
+        subJob = scope.launch {
+            // closing the panel (BACK) or starting something else drops the answer
+            fun current() = trackPanel === mine && vodPlaying?.id == m.id
+            try {
+                val q = subQuery(m)
+                val found = withContext(Dispatchers.IO) { client.search(q, languages) }
+                if (!current()) return@launch
+                if (found.isEmpty()) { subPanel("Subtitles online", "Nothing found in $wanted. You can change the languages in Settings.", emptyList()); return@launch }
+                val rows = found.map { r ->
+                    val row = NeonRow(this@MainActivity, SubLang.name(r.language), listOfNotNull(r.release.ifEmpty { null }, if (r.hearingImpaired) "for hard of hearing" else null, if (r.seasonPack) "whole season" else null).joinToString("  ·  "))
+                    row.setOnClickListener { downloadSubtitle(m, q, r, client) }
+                    row
+                }
+                subPanel("Subtitles online", "${found.size} found on SubDL. Pick a release close to the file you are watching; timing can be adjusted afterwards.", rows)
+            } catch (e: SubError) { if (current()) subPanel("Subtitles online", e.message.orEmpty().replaceFirstChar { it.uppercase() }, emptyList()) }
+        }
+    }
+
+    private fun downloadSubtitle(m: Movie, q: SubQuery, r: SubResult, client: SubDl) {
+        closeTracks(); flashBanner("Downloading ${SubLang.name(r.language)} subtitles…")
+        subJob?.cancel()
+        subJob = scope.launch {
+            try {
+                val (file, cues) = withContext(Dispatchers.IO) { client.download(r, q).let { it to SubText.cues(it) } }
+                if (vodPlaying?.id != m.id) return@launch
+                val a = ActiveSub(r.language, r.release, file.format, 0L, cues)
+                withContext(Dispatchers.IO) { subStore.save(subId(m), file, a) }
+                if (vodPlaying?.id != m.id) return@launch
+                useSubtitle(a); flashBanner("${SubLang.name(r.language)} subtitles on  ·  MENU to adjust the timing")
+            } catch (e: SubError) { flashBanner("Subtitles: ${e.message}") }
+            catch (e: java.io.IOException) { flashBanner("Subtitles: could not save the file") }
+        }
+    }
+
+    /** Settings > Subtitle languages: OK adds or removes; the number is the order of preference. */
+    private fun pickSubLanguages(focus: String? = null) {
+        val chosen = prefs.subLanguages
+        var target: View? = null
+        val rows = SubLang.ALL.keys.sortedBy { chosen.indexOf(it).let { i -> if (i < 0) Int.MAX_VALUE else i } }.map { code ->
+            val i = chosen.indexOf(code)
+            val row = NeonRow(this, (if (i >= 0) "${i + 1}.  " else "      ") + SubLang.name(code), "")
+            row.valueTv.visibility = View.GONE
+            row.setOnClickListener { prefs.subLanguages = SubLang.toggle(prefs.subLanguages, code); pickSubLanguages(code) }
+            if (code == focus) target = row
+            row
+        }
+        subPanel("Subtitle languages", "OK adds or removes a language. 1 is searched and listed first.", rows, target)
+    }
+
     /** "4K · H.265 · 3840×2076 · E-AC-3 5.1" for the film bar. */
     private fun vodTechLine(): String {
         val t = tech ?: return ""
@@ -1477,7 +1626,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val k = e.keyCode
         if (vodPlaying != null) return vodKey(e)
-        if (trackPanel != null) { if (e.action == KeyEvent.ACTION_DOWN && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU)) { closeTracks(); return true }; return super.dispatchKeyEvent(e) }
+        if (trackPanel != null) { if (e.action == KeyEvent.ACTION_DOWN && (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_MENU)) { closeTracks(); if (settingsPanel != null) subLangRow?.invoke(); return true }; return super.dispatchKeyEvent(e) }
         val sec = activeSection()
         if (sec != null) {
             if (e.action == KeyEvent.ACTION_DOWN) {
@@ -1808,6 +1957,9 @@ class MainActivity : Activity() {
         override fun provision(): JSONObject = JSONObject().put("configured", prefs.configured)
             .put("server", prefs.server).put("user", prefs.user).put("pass", prefs.pass)
         override fun setProvision(c: JSONObject): JSONObject = onUi {
+            // the subtitle key may be sent at any time; the provider login only to a stick that has none
+            val key = c.optString("subdl_key").trim()
+            if (key.isNotEmpty()) { prefs.subdlKey = key; return@onUi JSONObject().put("ok", true).put("subdl", true) }
             if (prefs.configured) return@onUi JSONObject().put("ok", false).put("error", "already set up")
             val sv = c.optString("server").trim(); val us = c.optString("user").trim(); val pw = c.optString("pass").trim()
             if (sv.isEmpty() || us.isEmpty() || pw.isEmpty()) return@onUi JSONObject().put("ok", false).put("error", "server, user and pass are required")

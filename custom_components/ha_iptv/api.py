@@ -94,6 +94,12 @@ class HaIptvApi:
             raise HaIptvError(res.get("error", "provisioning failed"))
         return res
 
+    async def subdl_key_set(self, key: str) -> None:
+        """The key for subtitle search. An older app answers "already set up" and reports an error."""
+        res = await self._req("POST", "/api/provision", json={"subdl_key": key}, timeout=20)
+        if not isinstance(res, dict) or not res.get("subdl"):
+            raise HaIptvError("the app did not accept the subtitle key")
+
     async def command(self, **cmd: Any) -> dict:
         res = await self._req("POST", "/api/command", json=cmd, timeout=20)
         if isinstance(res, dict) and res.get("ok") is False:

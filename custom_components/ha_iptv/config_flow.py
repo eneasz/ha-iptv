@@ -25,6 +25,7 @@ from .const import CONF_ADB_ENTITY, CONF_DEVICE_NAME, CONF_TOKEN, CONF_TURN_OFF_
 
 CONF_SKIP_COPY = "skip_copy"
 CONF_PROV_SERVER, CONF_PROV_USER, CONF_PROV_PASS = "provider_server", "provider_username", "provider_password"
+CONF_SUBDL_KEY = "subdl_api_key"
 PAIR_WAIT = 125  # seconds; the stick gives up after 120
 
 
@@ -265,11 +266,20 @@ class HaIptvOptionsFlow(OptionsFlow):
                     await coord.api.provision_set(server, user, pw)
                 except HaIptvError:
                     errors["base"] = "login_failed"
+            if key := str(user_input.pop(CONF_SUBDL_KEY, "") or "").strip():     # likewise sent on, not stored here
+                coord = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
+                try:
+                    if coord is None:
+                        raise HaIptvError("not loaded")
+                    await coord.api.subdl_key_set(key)
+                except HaIptvError:
+                    errors["base"] = "subdl_failed"
             if not errors:
                 if (name := (user_input.get(CONF_DEVICE_NAME) or "").strip()) and name != self.config_entry.title:
                     self.hass.config_entries.async_update_entry(self.config_entry, title=name)
                 return self.async_create_entry(data=user_input)
         schema = _extras(dict(self.config_entry.options)).extend({
             vol.Optional(CONF_PROV_SERVER): str, vol.Optional(CONF_PROV_USER): str,
-            vol.Optional(CONF_PROV_PASS): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))})
+            vol.Optional(CONF_PROV_PASS): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+            vol.Optional(CONF_SUBDL_KEY): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))})
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -9,8 +9,8 @@ android {
         applicationId = "pl.home.channeldeck"
         minSdk = 22
         targetSdk = 34
-        versionCode = 22
-        versionName = "0.9.10"
+        versionCode = 23
+        versionName = "0.9.11"
     }
     // Self-update only works when every build is signed with the same key. CI passes the shared key through IPTV_KEYSTORE
     // (the same file as ~/.android/debug.keystore on the build machine, so sticks installed from local builds keep updating).
@@ -30,4 +30,6 @@ dependencies {
     implementation("io.coil-kt:coil:2.6.0")
     implementation("com.googlecode.soundlibs:jlayer:1.0.1.4")   // MP2 audio (LGPL)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // android.jar only has stubs
 }
